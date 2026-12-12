@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="116">
     <author>MModding</author>
-    <version>1.2.0.5</version>
+    <version>1.2.0.6</version>
     <title>
         <en>Tramline Pilot</en>
     </title>
@@ -30,6 +30,7 @@ LET THE WORKER SPRAY OR SPREAD
 - Back into corners: self-propelled sprayers and mounted sprayers or spinners reverse into sharp headland corners so no corner is missed.
 - Stop it any time (Alt+T or Alt+Q). The job is kept with the savegame and the last worked spot is marked; Alt+T drives back there on the tramlines and carries on exactly where it stopped.
 - Refill with AutoDrive: when the tank or hopper runs empty the worker folds up (if it has to) and takes the tramlines to the field gate, AutoDrive takes it to refill and back, and it carries on where it ran out.
+- Front tanks: a front tank on the tractor, or any other tank the game feeds the sprayer from, counts too - the worker sprays on from it and stops or goes to refill only when that is empty as well.
 
 KEYS
 Right Ctrl+M setup menu - Alt+T start/stop the worker - Alt+Q stop the worker - Alt+4 show/hide the tramlines - Alt+1 / Alt+2 set A and B points

@@ -31,6 +31,7 @@ The step-by-step guide is in **[TUTORIAL.md](TUTORIAL.md)**.
   - It stops at the end of the course.
 - **Stop and carry on:** stop the worker any time. The job is kept with the savegame, and Alt+T drives back to where it stopped and carries on.
 - **Refill with AutoDrive:** when the tank or hopper is empty, the worker drives on the tramlines to the field gate. AutoDrive takes it to refill and back, and it carries on where it ran out.
+- **Front tanks:** a front tank on the tractor, or any other tank the game feeds the sprayer from, counts too. The worker sprays on from it and stops or goes to refill only when that is empty as well.
 - **Saved wheelings:** every layout is saved, so you can lay the same tramlines for the next crop or in another savegame on the same map.
 - **Precision Farming:** leave its own tramlines on, switch them off on your tramline fields, or switch them off everywhere.
 

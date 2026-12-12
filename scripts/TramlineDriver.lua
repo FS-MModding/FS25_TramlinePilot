@@ -64,7 +64,11 @@ function TramlineDriver:stopCurrentAIJob(superFunc, message, ...)
             outOfFill = ok and isIt == true
         end
         if outOfFill then
-            if spec.refill == nil then self:tramlineDriverOutOfSpray() end
+            if spec.refill == nil then
+                -- (not while an extra tank - a front tank - still has spray)
+                local goOn, detail = TramlineDriver.extraTankTakesOver(self)
+                if not goOn then self:tramlineDriverOutOfSpray(detail) end
+            end
             return
         end
         local reason = nil
@@ -197,6 +201,20 @@ local function childVehicles(vehicle)
     end
     if #list == 0 then list[1] = vehicle end
     return list
+end
+
+local function fillTypeKnown(f)
+    return f ~= nil and (FillType == nil or f ~= FillType.UNKNOWN)
+end
+
+-- level, capacity, fill type of one tank (0, 0, nil if it can't be read)
+local function tankFill(v, i)
+    local ok, l, c, f = pcall(function()
+        return v:getFillUnitFillLevel(i) or 0, v:getFillUnitCapacity(i) or 0,
+            v.getFillUnitFillType ~= nil and v:getFillUnitFillType(i) or nil
+    end)
+    if not ok then return 0, 0, nil end
+    return l, c, f
 end
 
 function TramlineDriver.getDirectionNode(vehicle)
@@ -540,11 +558,13 @@ function TramlineDriver.ensureTurnedOn(vehicle)
     return forced
 end
 
--- one log line per sprayer: is it on, lowered, how full (diagnosis)
+-- one log line per sprayer: is it on, lowered, how full, its extra tanks
+-- (diagnosis)
 function TramlineDriver.logImplementState(vehicle, why)
+    local seen = {}
     for _, obj in ipairs(TramlineDriver.getAIImplements(vehicle)) do
         local name = obj.getName ~= nil and obj:getName() or "?"
-        local on, low, fill, cap = "-", "-", "-", "-"
+        local on, low, fill, cap, extras = "-", "-", "-", "-", ""
         if obj.getIsTurnedOn ~= nil then local ok, v = pcall(obj.getIsTurnedOn, obj); if ok then on = tostring(v) end end
         if obj.getIsLowered ~= nil then local ok, v = pcall(obj.getIsLowered, obj, true); if ok then low = tostring(v) end end
         if obj.spec_sprayer ~= nil and obj.getSprayerFillUnitIndex ~= nil then
@@ -553,8 +573,17 @@ function TramlineDriver.logImplementState(vehicle, why)
                 fill = string.format("%.0f", obj:getFillUnitFillLevel(idx) or 0)
                 cap = string.format("%.0f", obj:getFillUnitCapacity(idx) or 0)
             end
+            local okX, tanks = pcall(TramlineDriver.extraTanks, obj, seen)
+            for _, t in ipairs(okX and tanks or {}) do
+                local v, i = t.vehicle, t.fillUnitIndex
+                local l, c = tankFill(v, i)
+                local vname, active = "?", true
+                if v.getName ~= nil then local okN, n = pcall(v.getName, v); if okN and n ~= nil then vname = tostring(n) end end
+                if v.getIsFillUnitActive ~= nil then local okA, a = pcall(v.getIsFillUnitActive, v, i); active = not okA or a == true end
+                extras = extras .. string.format(", extra tank %s %.0f/%.0f%s", vname, l, c, active and "" or " (switched off)")
+            end
         end
-        TramlineLog.info("[TramlinePilot][drv] %s: %s turnedOn=%s lowered=%s fill=%s/%s", why, name, on, low, fill, cap)
+        TramlineLog.info("[TramlinePilot][drv] %s: %s turnedOn=%s lowered=%s fill=%s/%s%s", why, name, on, low, fill, cap, extras)
     end
 end
 
@@ -785,6 +814,7 @@ function TramlineDriver.beginDriving(self, fieldId, geo, route, startIx, job)
     spec.lowering = false
     spec.checkTimer = nil
     spec.stuckTimer = 0
+    spec.extraSince, spec.extraLast = nil, nil
     spec.active = true
     sys.activeRoute = route
     sys.activeRouteIx = startIx
@@ -850,46 +880,154 @@ end
 --   AutoDrive stopped somewhere it cannot come back from: "waiting"
 -------------------------------------------------------------------------------
 
--- spray left: level, capacity, fill type (sprayer tanks and their extra tanks)
-function TramlineDriver.sprayFill(vehicle)
-    local level, cap, ft = 0, 0, nil
-    for _, obj in ipairs(TramlineDriver.getAIImplements(vehicle)) do
-        local ss = obj.spec_sprayer
-        if ss ~= nil and obj.getSprayerFillUnitIndex ~= nil then
-            local ok, idx = pcall(obj.getSprayerFillUnitIndex, obj)
-            if ok and idx ~= nil then
-                level = level + (obj:getFillUnitFillLevel(idx) or 0)
-                cap = cap + (obj:getFillUnitCapacity(idx) or 0)
-                if obj.getFillUnitFillType ~= nil then
-                    local f = obj:getFillUnitFillType(idx)
-                    if f ~= nil and (FillType == nil or f ~= FillType.UNKNOWN) then ft = f end
-                end
-                -- extra tanks feeding this sprayer (front tanks)
-                local srcs = ft ~= nil and ss.fillTypeSources ~= nil and ss.fillTypeSources[ft] or nil
-                for _, src in ipairs(srcs or {}) do
-                    if src.vehicle ~= nil and src.vehicle ~= obj and src.vehicle.getFillUnitFillLevel ~= nil then
-                        level = level + (src.vehicle:getFillUnitFillLevel(src.fillUnitIndex) or 0)
-                        cap = cap + (src.vehicle:getFillUnitCapacity(src.fillUnitIndex) or 0)
-                    end
+-- Spray left: the sprayer's own tank, and the extra tanks the game feeds it
+-- from once that is empty - a front tank on the tractor, a tank on the
+-- tractor itself, a tank trailer (Sprayer: spec.fillTypeSources, one list
+-- for each fill type the sprayer takes; a tank is in the list of every one
+-- of them it can hold). The game takes from an extra tank only what the
+-- sprayer can spray, and an extra tank with a pump (a fill unit that works
+-- only while the tank is switched on) only while it is switched on.
+
+-- the extra tanks of a sprayer, each once, in the order the game tries
+-- them: { { vehicle =, fillUnitIndex = }, ... }. seen: tanks already counted
+-- (vehicle -> { [fillUnitIndex] = true }), left out and added to.
+function TramlineDriver.extraTanks(obj, seen)
+    local list = {}
+    local ss = obj.spec_sprayer
+    if ss == nil or type(ss.fillTypeSources) ~= "table" then return list end
+    seen = seen or {}
+    local types = ss.supportedSprayTypes
+    if type(types) ~= "table" then
+        types = {}
+        for t, _ in pairs(ss.fillTypeSources) do types[#types + 1] = t end
+    end
+    for _, t in ipairs(types) do
+        for _, src in ipairs(ss.fillTypeSources[t] or {}) do
+            local v, i = src.vehicle, src.fillUnitIndex
+            if v ~= nil and v ~= obj and i ~= nil and v.getFillUnitFillLevel ~= nil then
+                seen[v] = seen[v] or {}
+                if not seen[v][i] then
+                    seen[v][i] = true
+                    list[#list + 1] = { vehicle = v, fillUnitIndex = i }
                 end
             end
         end
     end
-    return level, cap, ft
+    return list
+end
+
+-- spray left: level, capacity, the fill type being sprayed (the sprayer's
+-- own, or with its own tank empty the extra tank's), how much of the level
+-- is in extra tanks, how many extra tanks
+function TramlineDriver.sprayFill(vehicle)
+    local level, cap, ft, extra, nExtra = 0, 0, nil, 0, 0
+    local seen, sprayers = {}, {}
+    for _, obj in ipairs(TramlineDriver.getAIImplements(vehicle)) do
+        if obj.spec_sprayer ~= nil and obj.getSprayerFillUnitIndex ~= nil then
+            local ok, idx = pcall(obj.getSprayerFillUnitIndex, obj)
+            if ok and idx ~= nil then
+                sprayers[#sprayers + 1] = obj
+                seen[obj] = seen[obj] or {}
+                if not seen[obj][idx] then
+                    seen[obj][idx] = true
+                    local l, c, f = tankFill(obj, idx)
+                    level, cap = level + l, cap + c
+                    if ft == nil and l > 0 and fillTypeKnown(f) then ft = f end
+                end
+            end
+        end
+    end
+    -- (a tank holding something none of the sprayers can spray is no use)
+    local takes = {}
+    for _, obj in ipairs(sprayers) do
+        if type(obj.spec_sprayer.fillTypeSources) == "table" then
+            for t, _ in pairs(obj.spec_sprayer.fillTypeSources) do takes[t] = true end
+        end
+    end
+    local extraFt = nil
+    for _, obj in ipairs(sprayers) do
+        for _, t in ipairs(TramlineDriver.extraTanks(obj, seen)) do
+            local l, c, f = tankFill(t.vehicle, t.fillUnitIndex)
+            if not fillTypeKnown(f) or takes[f] then
+                cap = cap + c
+                nExtra = nExtra + 1
+                if l > 0 and fillTypeKnown(f) then
+                    level, extra = level + l, extra + l
+                    extraFt = extraFt or f
+                end
+            end
+        end
+    end
+    return level, cap, ft or extraFt, extra, nExtra
+end
+
+-- Switch on the extra tanks that hold spray but give none while switched
+-- off (the game does the same, but only in the frame the sprayer finds
+-- its own tank empty). Returns how many it switched on.
+function TramlineDriver.switchOnExtraTanks(vehicle)
+    local n, seen = 0, {}
+    for _, obj in ipairs(TramlineDriver.getAIImplements(vehicle)) do
+        for _, t in ipairs(TramlineDriver.extraTanks(obj, seen)) do
+            local v, i = t.vehicle, t.fillUnitIndex
+            local l = tankFill(v, i)
+            if l > 0 and v.getIsFillUnitActive ~= nil and v.setIsTurnedOn ~= nil and v.getIsTurnedOn ~= nil then
+                local okA, active = pcall(v.getIsFillUnitActive, v, i)
+                local okO, on = pcall(v.getIsTurnedOn, v)
+                if okA and not active and okO and not on then
+                    local okC, can = true, true
+                    if v.getCanBeTurnedOn ~= nil then okC, can = pcall(v.getCanBeTurnedOn, v) end
+                    if okC and can and pcall(v.setIsTurnedOn, v, true) then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- The game says the sprayer is out of fill: its own tank is empty and no
+-- extra tank gave it anything this frame. An extra tank with a pump is
+-- switched on by the game in that same frame, so one report comes just as
+-- the extra tank takes over. With spray left in an extra tank: switch it on
+-- and carry on - unless the reports have gone on for EXTRA_TANK_GRACE, then
+-- the sprayer really gets nothing from it. true: carry on.
+TramlineDriver.EXTRA_TANK_GRACE = 1500   -- ms
+function TramlineDriver.extraTankTakesOver(self)
+    local spec = self.spec_tramlineDriver
+    local _, _, _, extra, nExtra = TramlineDriver.sprayFill(self)
+    if extra <= 0 then return false end
+    local now = spec.clock or 0
+    if spec.extraSince == nil or spec.extraLast == nil or now - spec.extraLast > 1000 then
+        spec.extraSince = now                -- a new run of reports
+        TramlineLog.info("[TramlinePilot][drv] own tank empty - going on from the extra tank%s (%.0f l)", nExtra == 1 and "" or "s", extra)
+    end
+    spec.extraLast = now
+    if now - spec.extraSince > TramlineDriver.EXTRA_TANK_GRACE then
+        TramlineLog.info("[TramlinePilot][drv] the extra tank%s still hold%s %.0f l, but the %s gets nothing from %s",
+            nExtra == 1 and "" or "s", nExtra == 1 and "s" or "", extra, TramlineDriver.toolWords(self).noun, nExtra == 1 and "it" or "them")
+        spec.extraSince, spec.extraLast = nil, nil
+        return false, string.format("it gets nothing from the extra tank%s (%.0f l left in %s)",
+            nExtra == 1 and "" or "s", extra, nExtra == 1 and "it" or "them")
+    end
+    local n = TramlineDriver.switchOnExtraTanks(self)
+    if n > 0 then TramlineLog.info("[TramlinePilot][drv] switched on %d extra tank(s)", n) end
+    return true
 end
 
 -- the sprayer is empty: refill with AutoDrive if set up, else stop
-function TramlineDriver:tramlineDriverOutOfSpray()
+-- (detail: why, when it is not simply empty - shown with the stop)
+function TramlineDriver:tramlineDriverOutOfSpray(detail)
     local spec = self.spec_tramlineDriver
     if not spec.active or spec.refill ~= nil then return end
     local set = g_tramlineSystem.store:getSet(spec.fieldId) or {}
+    local empty = "the " .. TramlineDriver.toolWords(self).noun .. " is empty"
+    if detail ~= nil then empty = empty .. " - " .. tostring(detail) end
     if not set.refillAD then
-        self:tramlineDriverStop(false, "the " .. TramlineDriver.toolWords(self).noun .. " is empty")
+        self:tramlineDriverStop(false, empty)
         return
     end
     local ok, why = TramlineDriver.startRefill(self)
     if not ok then
-        self:tramlineDriverStop(false, "the " .. TramlineDriver.toolWords(self).noun .. " is empty (refill: " .. tostring(why) .. ")")
+        self:tramlineDriverStop(false, empty .. " (refill: " .. tostring(why) .. ")")
     end
 end
 
@@ -1209,14 +1347,19 @@ function TramlineDriver.describeVehicle(self)
         for _, o in ipairs(impls) do if o ~= self then list[#list + 1] = name(o) end end
         if #list > 0 then parts[#parts + 1] = "with " .. table.concat(list, ", ") end
     end
-    local okF, level, cap, ft = pcall(TramlineDriver.sprayFill, self)
+    local okF, level, cap, ft, extra, nExtra = pcall(TramlineDriver.sprayFill, self)
     if okF and cap ~= nil and cap > 0 then
         local ftName = ft
         if ft ~= nil and g_fillTypeManager ~= nil and g_fillTypeManager.getFillTypeNameByIndex ~= nil then
             local okN, n = pcall(g_fillTypeManager.getFillTypeNameByIndex, g_fillTypeManager, ft)
             if okN and n ~= nil then ftName = n end
         end
-        parts[#parts + 1] = string.format("tank %.0f/%.0f %s", level or 0, cap, tostring(ftName or "empty"))
+        local withExtra = ""
+        if (nExtra or 0) > 0 then
+            withExtra = string.format(" (with %d extra tank%s: %.0f l in %s)", nExtra, nExtra == 1 and "" or "s",
+                extra or 0, nExtra == 1 and "it" or "them")
+        end
+        parts[#parts + 1] = string.format("tank %.0f/%.0f %s%s", level or 0, cap, tostring(ftName or "empty"), withExtra)
     end
     local okT, w = pcall(TramlineDriver.getTrackWidth, self)
     if okT and w ~= nil then parts[#parts + 1] = string.format("wheel track %.2f m", w) end
@@ -1231,6 +1374,7 @@ function TramlineDriver:updateDriving(dt)
     if not spec.active then return end
     if not self.isServer then return end
     self:raiseActive()
+    spec.clock = (spec.clock or 0) + dt      -- ms driven, never reset (extra tank reports)
 
     local route, ppc = spec.route, spec.ppc
     if ppc == nil or route == nil then return end

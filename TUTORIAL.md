@@ -69,6 +69,7 @@ The tramlines stop where the strip begins. Along the sides of the field the crop
    - Anywhere else, choose Drive back there, Carry on from here or New job.
 
 - With Back into corners, the sprayer or spinner reverses into sharp headland corners so none are missed (not trailed machines). With a Headland direction set it always backs into a corner from the same side.
+- A front tank on the tractor, or any other tank the game feeds the sprayer from, counts as part of the tank. When the sprayer's own tank runs dry the worker sprays on from it, and it stops (or goes to refill) only when that is empty too. A front tank with a pump is switched on when it is needed.
 - An unfinished job is kept when you save, so you can carry on another day.
 
 ## Refilling with AutoDrive
@@ -124,6 +125,7 @@ The tramlines stop where the strip begins. Along the sides of the field the crop
 - **"Turn round":** the field's Headland direction is clockwise or anticlockwise and the vehicle faces the other way. Turn round on the headland tramline, or on a tramline face the way it is driven.
 - **It won't back into corners:** it needs a self-propelled sprayer or a mounted sprayer or spinner, a headland pass and Back into corners.
 - **Refill doesn't start:** check the AutoDrive target is a marker at the field edge and the 2nd target is the refill point.
+- **"The sprayer is empty - it gets nothing from the extra tank":** the front tank still has spray in it, but the sprayer gets none. Check the tank holds something the sprayer can spray, and that it can be switched on. The mod's log lists each extra tank with how full it is.
 - **The unfinished job has gone:** it is dropped when you generate a different layout.
 - **No lines:** press Alt+4.
 - **It can't follow the corners:** set Turn radius to your machine's turning circle.

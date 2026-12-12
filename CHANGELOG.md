@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0.6 (12 December 2026)
+
+### Fixes
+
+- **Front tanks and other extra tanks now count** ([issue #3](https://github.com/FS-MModding/FS25_TramlinePilot/issues/3)). Once a sprayer's own tank is empty, the game feeds it from a front tank on the tractor, or from another tank on the tractor or behind it. The worker didn't count that tank, so it stopped, or went to refill, as soon as the sprayer's own tank ran dry.
+  - It now sprays on from the extra tank, and stops or goes to refill only when that is empty too.
+  - It also starts with the sprayer's own tank empty, if the extra tank has spray in it.
+  - A front tank with a pump works only while it is switched on. The worker no longer stops in the moment the game switches it on. If the sprayer still gets nothing from it, the worker stops after a second or two and says why.
+  - A tank holding something the sprayer can't spray doesn't count.
+  - The mod's log lists each extra tank with how full it is.
+
 ## 1.2.0.5 (21 November 2026)
 
 ### Fixes
