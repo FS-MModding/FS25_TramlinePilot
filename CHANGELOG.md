@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0.5 (21 November 2026)
+
+### Fixes
+
+- The wheel tracks cut in the crop are now 0.5 m wide on maps with a finer ground grid (0.125 m, for example maps set up for the Row Crop System). Before, a track there was one grid cell wide and too thin to see.
+
 ## 1.2.0.4 (17 November 2026)
 
 ### Changes

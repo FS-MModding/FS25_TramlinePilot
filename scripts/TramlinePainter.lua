@@ -11,11 +11,13 @@
       PAINT_NONE    - overlay only, ground untouched
       PAINT_TRACKS  - two wheel tracks the field's wheel track width apart
                       (set in the menu, to match the sprayer's wheels), each
-                      ONE ground cell wide: the ground and crop maps are a
-                      grid (0.5 m on a 2 km map with 4096 maps), so a track
-                      is the chain of cells its centre line passes through -
-                      0.5 m across where it runs along the grid, ~0.35 m
-                      where it runs diagonally
+                      0.5 m wide: the ground and crop maps are a grid (0.5 m
+                      on a 2 km map with 4096 maps), so there a track is the
+                      chain of cells its centre line passes through - 0.5 m
+                      across where it runs along the grid, ~0.35 m where it
+                      runs diagonally. On a finer grid (0.125 m with 16384
+                      maps, e.g. Row Crop System maps) a track is as many
+                      cells across as it takes to stay 0.5 m wide
       PAINT_FULL    - one lane down the centre, the wheel track + 1 m wide
     A layout with a soil strip at the ends (no headland tramline): in either
     mode the crop on the strip is cleared too, so the worker turns on bare
@@ -31,7 +33,7 @@ TramlinePainter.PAINT_FULL   = 3
 TramlinePainter.TRACK_WIDTH   = 2.0   -- metres centre-to-centre between the two wheel tracks (default)
 TramlinePainter.TRACK_MIN     = 1.5   -- metres, the range the menu offers (5 cm steps)
 TramlinePainter.TRACK_MAX     = 4.0
-TramlinePainter.STRIP_WIDTH   = 0.5   -- metres, width of each wheel track (one density-map pixel)
+TramlinePainter.STRIP_WIDTH   = 0.5   -- metres, width of each wheel track (one density-map pixel on a 0.5 m grid, more on a finer one)
 TramlinePainter.LANE_EXTRA    = 1.0   -- metres a full lane is wider than the wheel track (half a tyre each side)
 
 -- a wheel track width within the range, to the nearest 5 cm (default if nil)
@@ -293,14 +295,28 @@ function TramlinePainter.paint(geo, mode, trackWidth)
         local h = trackWidth * 0.5
         local o = nil
         local cells = {}
+        -- A track is STRIP_WIDTH across. On the standard 0.5 m grid that is
+        -- one cell (one centre line). On a finer grid (e.g. 0.125 m on a map
+        -- prepared for the Row Crop System) one cell is too thin to see, so
+        -- the track is several centre lines side by side, less than a cell
+        -- apart, whose cells together make a solid strip STRIP_WIDTH wide.
+        local subs = { 0 }
+        local span = TramlinePainter.STRIP_WIDTH - c
+        if span > 0.01 then
+            local m = math.ceil(span / (c * 0.9)) + 1
+            subs = {}
+            for q = 0, m - 1 do subs[#subs + 1] = -span * 0.5 + span * q / (m - 1) end
+        end
         local function track(pts, closed)
             if pts == nil or #pts < 2 then return end
             if o == nil then o = TramlinePainter.gridOffset(pts[1][1], pts[1][2], c) end
             local simple = TramlineGeom.simplify(pts, TramlinePainter.CURVE_TOL, closed)
             local shifted = {}
             for k, p in ipairs(simple) do shifted[k] = { p[1] - o, p[2] - o } end
-            rasterizeOffset(cells, shifted, closed, -h, c)
-            rasterizeOffset(cells, shifted, closed, h, c)
+            for _, d in ipairs(subs) do
+                rasterizeOffset(cells, shifted, closed, -h + d, c)
+                rasterizeOffset(cells, shifted, closed, h + d, c)
+            end
         end
         for _, l in ipairs(geo.lines or {}) do track({ { l[1], l[2] }, { l[3], l[4] } }, false) end
         for _, loops in pairs(geo.rings or {}) do
@@ -329,7 +345,7 @@ function TramlinePainter.paint(geo, mode, trackWidth)
         if not ok then
             TramlineLog.error("[TramlinePilot] could not write the ground for the tramlines")
         end
-        TramlineLog.info("[TramlinePilot] marked the wheel tracks %.2f m apart: %d ground cells (%.2f m) in %d pieces", trackWidth, n, c, runs)
+        TramlineLog.info("[TramlinePilot] marked the wheel tracks %.2f m apart: %d ground cells (%.3f m, %d line(s) per track) in %d pieces", trackWidth, n, c, #subs, runs)
         return runs
     end
 
